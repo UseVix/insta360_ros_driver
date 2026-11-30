@@ -244,6 +244,19 @@ private:
         for (int row = 0; row < height; ++row) {
             std::memcpy(&output.data[row * output.step], data[0] + row * linesize[0], output.step);
         }
+        // Copy with horizontal flip: reverse pixel order (4 bytes each) within each row,
+        // keeping channel order inside a pixel intact. linesize[0] may include padding,
+        // so the last valid pixel of a source row is at (width - 1) * 4, not linesize - 4.
+        /*
+        constexpr int pixel_byte_size = 4;
+        for (int row = 0; row < height; ++row) {
+            const uint8_t* src_row = data[0] + row * linesize[0];
+            uint8_t* dst_row = &output.data[row * output.step];
+            for (int x = 0; x < width; ++x) {
+                std::memcpy(dst_row + x * pixel_byte_size, src_row + (width - 1 - x) * pixel_byte_size, pixel_byte_size);
+            }
+        }
+            */
         output_pub_->publish(output);
 
         // Extract internal FlowState stabilization quaternion if available
