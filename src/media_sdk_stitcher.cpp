@@ -180,11 +180,6 @@ private:
         if (!configured_) {
             return;
         }
-        if (msg->data.format != "h264" && msg->data.format != "h265") {
-            RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000,
-                                 "Expected h264/h265 input, got '%s'", msg->data.format.c_str());
-            return;
-        }
         // MediaSDK silently drops packets unless the stream type is one of the camera's
         // own values: 0x20 is a single stream carrying both lenses, which is what the
         // driver publishes (0x21/0x22 are the two halves of a dual-stream camera).
@@ -233,8 +228,8 @@ private:
         std::lock_guard<std::mutex> lock(publish_mutex_);
         
         sensor_msgs::msg::Image output;
-        output.header.stamp.sec = static_cast<int32_t>(timestamp / 1000000);
-        output.header.stamp.nanosec = static_cast<uint32_t>((timestamp % 1000000) * 1000);
+        output.header.stamp.sec = static_cast<int32_t>(timestamp / 1000);
+        output.header.stamp.nanosec = static_cast<uint32_t>((timestamp % 1000) * 1000000);
         output.header.frame_id = "camera_frame";
         output.height = height;
         output.width = width;
