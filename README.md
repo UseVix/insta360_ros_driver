@@ -7,11 +7,26 @@
 
 # insta360_ros_driver
 
-A ROS driver for the Insta360 cameras. This driver is tested on Ubuntu 22.04 with ROS2 Humble. The driver has also been verified on the Insta360 X2 and X3 cameras. The following resolutions are available, all at 30 FPS.
-- 3840 x 1920
-- 2560 x 1280
-- 2304 x 1152
-- 1920 x 960
+A ROS driver for the Insta360 cameras. This driver is tested on Ubuntu 22.04 with ROS2 Humble. The driver has also been verified on the Insta360 X2, X3 nd x4 cameras. The driver's `video_resolution` parameter accepts the eight values below. Their source is the `VideoResolution` enum of the Insta360 CameraSDK (`include/camera/photography_settings.h`), which covers every camera model and capture mode. The SDK does not document which of these values the preview stream accepts. Four 30 FPS values listed below were verified on hardware (X2 and X3). The other four were taken from the enum and have not been tested on those cameras.
+
+| Parameter value | SDK enum value | Verified upstream (X2/X3) |
+| :--- | :--- | :--- |
+| `3840x1920p30` | `RES_3840_1920P30` | yes |
+| `2560x1280p30` | `RES_2560_1280P30` | yes |
+| `2304x1152p30` | `RES_1152_1152P30` (gives 2304 x 1152) | yes |
+| `1920x960p30` | `RES_1920_960P30` | yes |
+| `1440x720p30` | `RES_1440_720P30` | no |
+| `960x480p30` | `RES_960_480P30` | no |
+| `3840x1920p60` | `RES_3840_1920P60` | no |
+| `2560x1280p60` | `RES_2560_1280P60` | no |
+
+**X4 and X5: one fixed preview resolution.** On the X4 and X5 the preview stream resolution is fixed and cannot be changed, so `video_resolution` has no effect on these cameras. The camera sends its own preset whatever value is requested. Insta360's Android SDK README gives 2880 x 1440 for the X4 and 2656 x 1328 for the X5. An older version of the same README gives 832 x 1664 for the X4. Insta360's developer FAQ also says the bitrate can only be set on the camera screen, not through the SDK, so `video_bitrate` probably has no effect either. `StartLiveStreaming()` does not report an ignored value: the camera's reply carries no fields, so the call succeeds whatever is requested.
+
+Further information:
+- [Insta360 developer FAQ (Integration Guide)](https://onlinemanual.insta360.com/developer/en-us/resource/integration): Q4 (only presets from the camera screen are supported), Q9 (fixed preview resolution on X4/X5), Q15 (codec), Q16 (bitrate)
+- [Desktop CameraSDK (C++) README](https://github.com/Insta360Develop/Desktop-CameraSDK-Cpp): the preview stream and `StartLiveStreaming`
+- [Android SDK README](https://github.com/Insta360Develop/Android-SDK): the per-model preview resolution note
+- [Desktop CameraSDK issue #83](https://github.com/Insta360Develop/Desktop-CameraSDK-Cpp/issues/83): the X5 preview resolution cannot be changed
 
 Set the `video_resolution` parameter of the camera driver (see `config/insta360_ros_driver.yaml`) to change the resolution.
 
