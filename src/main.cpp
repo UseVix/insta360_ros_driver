@@ -537,6 +537,23 @@ public:
     }
 
     int run_camera() {
+        // The camera SDK prints its own log to stdout. Newer SDK versions default to VERBOSE, which logs
+        // every command (e.g. each GetCameraMediaTime() during clock sync) and periodic USB statistics.
+        // Set this before discovery so it also covers the open/handshake output.
+        const std::string sdk_log_level = declareParam<std::string>("camera_sdk_log_level", "warning");
+        static const std::map<std::string, ins_camera::LogLevel> sdk_levels = {
+            {"verbose", ins_camera::LogLevel::VERBOSE}, {"info", ins_camera::LogLevel::INFO},
+            {"warning", ins_camera::LogLevel::WARNING}, {"error", ins_camera::LogLevel::ERR},
+            {"fatal", ins_camera::LogLevel::FATAL}};
+        const auto sdk_level_it = sdk_levels.find(sdk_log_level);
+        if (sdk_level_it != sdk_levels.end()) {
+            ins_camera::SetLogLevel(sdk_level_it->second);
+        } else {
+            RCLCPP_WARN(node_->get_logger(),
+                "Unknown camera_sdk_log_level '%s' (use verbose|info|warning|error|fatal); leaving SDK default",
+                sdk_log_level.c_str());
+        }
+
         ins_camera::DeviceDiscovery discovery;
 
         if (!node_->has_parameter("camera_preview_info_topic")) {

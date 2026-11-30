@@ -9,8 +9,7 @@
     <arg name="udp" default="false" description="Transmission mode: false for ROS topic, true for direct RTP/UDP"/>
     <arg name="dual_fisheye2perspective" default="false" description="Perspective view from dual-fisheye frames"/>
     <arg name="equirectangular2perspective" default="true" description="Perspective view from equirectangular frames"/>
-    <arg name="decouple_flowstate" default="true" description="decouples orientation corrections introduced by stitching with flowstate"/>
-    <arg name="display_flowstate_orientation" default="true" description="display orientation useb by flowstate and used for decoupling"/>
+    <arg name="display_flowstate_orientation" default="false" description="display orientation used by flowstate"/>
     <arg name="imu_filter" default="true" description="Madgwick IMU orientation filter"/>
 
     <!-- Config file paths -->
@@ -85,8 +84,5 @@
   geometry_msgs.msg.PoseStamped(header=m.header,pose=geometry_msgs.msg.Pose(orientation=m.quaternion)) --import geometry_msgs --wait-for-start"/>
     </group>
     <!-- QuaternionStamped -> Quaternion -->
-    <node pkg="topic_tools" exec="transform" name="quat_stamped_to_quat"
-	    args="/equirectangular/flowstate_orientation /camera_orientation/quaternion geometry_msgs/msg/Quaternion m.quaternion --import geometry_msgs --wait-for-start"
-	    if="$(var decouple_flowstate)"/>
   </launch>
 

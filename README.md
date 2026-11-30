@@ -226,6 +226,17 @@ ros2 run insta360_ros_driver insta360_ros_driver --ros-args \
   --params-file config/insta360_ros_driver.yaml -p measure_latency:=true
 ```
 
+With `camera_sdk_log_level:=verbose`, each clock sync also prints `clock_sync_samples` `PHONE_COMMAND_GET_OPTIONS` command lines from the camera SDK (one per `GetCameraMediaTime()` query).
+
+#### Camera SDK Logging
+The camera SDK writes its own log to the console, separate from the ROS logger. Newer SDK versions default to `VERBOSE`, which logs every camera command and prints USB throughput statistics (`[usb] usb parse` / `usb read`) every 5 s.
+
+| Parameter | Default | Description |
+| :--- | :--- | :--- |
+| `camera_sdk_log_level` | `warning` | Minimum level of the camera SDK's console log: `verbose`, `info`, `warning`, `error`, `fatal`. Set before device discovery, so it also covers camera open |
+
+To see one category in detail without the rest, the SDK also reads the `CAMERASDK_LOG` environment variable, e.g. `CAMERASDK_LOG="usb:verbose"` (categories: `usb`, `tunnel`, `download`, `capture`, `options`, `general`).
+
 ---
 
 ### 2. FFmpeg Video Decoder (`ffmpeg_decoder`)
