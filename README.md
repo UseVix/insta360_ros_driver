@@ -379,7 +379,6 @@ Performs real-time hardware-accelerated stitching of dual-fisheye video packets 
 | `enable_direction_lock` | `bool` | `false` | Locks panorama orientation along the forward heading direction |
 | `enable_deflicker` | `bool` | `false` | Suppresses exposure flicker between frames |
 | `enable_defringe` | `bool` | `false` | Corrects chromatic lens fringing artifacts |
-| `disable_stabilization` | `bool` | `true` | Patches libMediaSDK so that no stabilization rotation is applied to the output: the panorama stays fixed to the camera. `orientation_topic` still publishes the stabilizer quaternion (camera attitude). If the patch cannot be installed (e.g. a different SDK build), an error is logged and the output stays stabilized. Keep `enable_flowstate` `true`, since libMediaSDK crashes without the stabilizer |
 
 #### CLI Usage
 ```bash

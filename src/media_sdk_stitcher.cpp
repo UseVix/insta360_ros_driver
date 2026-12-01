@@ -10,8 +10,6 @@
 
 #include <geometry_msgs/msg/quaternion_stamped.hpp>
 
-#include "stabilization_patch.hpp"
-
 #include <cstring>
 #include <mutex>
 #include <memory>
@@ -52,9 +50,6 @@ public:
         declare_parameter("enable_direction_lock", false);
         declare_parameter("enable_deflicker", false);
         declare_parameter("enable_defringe", false);
-        // "sdk": the SDK's stabilization rotation is applied to the output (FlowState / direction lock).
-        // "none": no rotation is applied; the equirectangular image stays fixed to the camera.
-        declare_parameter("disable_stabilization", true);
 
         ins::InitEnv();
         ins::SetModelFileRootDir(MEDIA_SDK_MODEL_DIR);
@@ -143,23 +138,6 @@ private:
             get_parameter("output_width").as_int(),
             get_parameter("output_height").as_int());
         
-        bool disable_stabilization = get_parameter("disable_stabilization").as_bool();
-        if (disable_stabilization ) {
-            std::string error;
-            const bool installed = insta360_ros_driver::install_patch(error);
-            if (installed) {
-                stabilization_disabled_ = true;
-                RCLCPP_INFO(get_logger(),
-                    "stabilization SDK stabilization rotation disabled, output stays fixed to the camera. "
-                    "%s still publishes the stabilizer quaternion (camera attitude), not the applied rotation (identity).",
-                    get_parameter("orientation_topic").as_string().c_str());
-            } else {
-                RCLCPP_ERROR(get_logger(),
-                    "stabilization could not disable the SDK stabilization rotation (%s). "
-                    "Falling back to SDK stabilization; output images ARE stabilized.", error.c_str());
-            }
-        } 
-
         bool flowstate = get_parameter("enable_flowstate").as_bool();
         if (!flowstate) {
             // The stabilizer object must exist even when its rotation is not applied:
@@ -291,8 +269,6 @@ private:
 
     std::shared_ptr<ins::RealTimeStitcher> stitcher_;
     bool configured_ = false;
-    bool stabilization_disabled_ = false;
-    bool patch_checked_ = false;
     int frames_published_ = 0;
     rclcpp::Subscription<insta360_ros_driver::msg::CameraCompressedStreamData>::SharedPtr video_sub_;
     rclcpp::Subscription<sensor_msgs::msg::Imu>::SharedPtr imu_sub_;
