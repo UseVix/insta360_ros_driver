@@ -10,6 +10,6 @@ media_sdk_stitcher:
     output_height: 960
     stitch_type: dynamicstitch
     enable_flowstate: true
-    enable_direction_lock: false
+    enable_direction_lock: true
     enable_deflicker: false
     enable_defringe: false
