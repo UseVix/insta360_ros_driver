@@ -119,6 +119,14 @@ private:
             preview.crop_src_width, preview.crop_src_height,
             preview.crop_dst_width, preview.crop_dst_height,
             preview.crop_offset_x, preview.crop_offset_y);
+        // Gyro delay and rolling-shutter sweep time, passed through unchanged. CameraSDK 2.2.4 fills
+        // them as the camera's gyro_timestamp / rolling_shutter_time options (ms) x 1e6, and
+        // MediaSDK 3.2.0 multiplies them by 1e-6 to get ms (the header's "microseconds" is wrong):
+        // gyro_timestamp -> SequenceStabilizer::SetDelayTimeMs(value*1e-6 - 1),
+        // sweep_timestamp -> SequenceStabilizer::SetSweepTimeMs(value*1e-6).
+        // Values <= 0 are ignored, and both only take effect with FlowState enabled.
+        camera_info.gyro_timestamp = preview.delay_timestamp;
+        camera_info.sweep_timestamp = preview.sweep_time;
         stitcher_->SetCameraInfo(camera_info);
 
         const auto stitch_type = get_parameter("stitch_type").as_string();
