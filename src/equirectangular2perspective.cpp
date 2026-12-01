@@ -120,7 +120,9 @@ void Equirectangular2PerspectiveNode::initMapping(int img_height, int img_width)
     Matrix y_grid_view(y_grid.ptr<float>(), out_height_, out_width_);
     
     // Vectorized coordinate generation - directly to strided views
-    eigen_X_coordinate = (x_grid_view / (float)out_width_) * 2.0 * tan_horizontal - tan_horizontal;
+    // eigen_X_coordinate = (x_grid_view / (float)out_width_) * 2.0 * tan_horizontal - tan_horizontal;
+    // flip horizontally
+    eigen_X_coordinate = -1 * ((x_grid_view / (float)out_width_) * 2.0 * tan_horizontal - tan_horizontal);
     eigen_Y_coordinate = (y_grid_view / (float)out_height_) * 2.0 * tan_vertical - tan_vertical;
     eigen_Z_coordinate.setConstant(1.0);
     
