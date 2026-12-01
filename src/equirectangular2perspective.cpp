@@ -147,8 +147,8 @@ void Equirectangular2PerspectiveNode::initMapping(int img_height, int img_width)
             return std::atan2(x, z);
         });
 
-    Matrix (full_map_x_.ptr<float>(), out_height_, out_width_) = (longitude + M_PI) / (2.0 * M_PI) * (img_width - 1);
-    Matrix (full_map_y_.ptr<float>(), out_height_, out_width_) = (M_PI / 2.0 - latitude) / M_PI * (img_height - 1);
+    Matrix (full_map_x_.ptr<float>(), out_height_, out_width_) = ((longitude + M_PI) / (2.0 * M_PI) * (img_width) - 0.5).max(0.0f).min(img_width - 1.0f);
+    Matrix (full_map_y_.ptr<float>(), out_height_, out_width_) = ((M_PI / 2.0 - latitude) / M_PI * (img_height) - 0.5);
 
     
     maps_initialized_ = true;
@@ -171,7 +171,7 @@ void Equirectangular2PerspectiveNode::imageCallback(
                 params_changed_ = false;
             }
         // 3. Remap
-        cv::remap(cv_ptr->image, perspective_img, full_map_x_, full_map_y_, cv::INTER_LINEAR);
+        cv::remap(cv_ptr->image, perspective_img, full_map_x_, full_map_y_, cv::INTER_LINEAR, cv::BORDER_WRAP);
 
         
 
