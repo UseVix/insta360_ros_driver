@@ -164,7 +164,7 @@ if(MEDIA_SDK_INCLUDE_DIR AND MEDIA_SDK_LIBRARY)
   set_target_properties(media_sdk_stitcher PROPERTIES INSTALL_RPATH "${MEDIA_SDK_LIB_DIR}")
   install(TARGETS media_sdk_stitcher DESTINATION lib/${PROJECT_NAME})
 else()
-  message(STATUS "Insta360 MediaSDK not found: media_sdk_stitcher will not be built "
+	message(WARNING "Insta360 MediaSDK not found: media_sdk_stitcher will not be built "
     "(install the MediaSDK .deb and copy its headers to include/media_sdk, see README)")
 endif()
 
