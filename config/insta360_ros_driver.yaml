@@ -31,7 +31,7 @@ insta360_ros_driver:
     image_white_balance: auto        # auto | 2700k | 4000k | 5000k | 6500k | 7500k
 
     # Latency measurement (camera -> OnVideoData callback); stats are logged periodically
-    measure_latency: false
+    measure_latency: true
     latency_report_period_s: 5.0
     clock_sync_period_s: 10.0
     clock_sync_samples: 30

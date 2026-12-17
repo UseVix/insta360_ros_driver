@@ -1,0 +1,29 @@
+topic_chain_latency:
+  ros__parameters:
+    # Pipeline topics. Frames are matched by header.stamp, which every stage copies from its
+    # input; the delay between stages is taken from the publish times. A topic whose node is
+    # not running is shown as "not published" and is otherwise ignored.
+    # Default bringup: driver -> media_sdk_stitcher -> gstreamer_encoder
+    #                                               \-> equirectangular2perspective
+    # OpenCV stitcher path: [/dual_fisheye/image/compressed_stream, /dual_fisheye/image, /equirectangular/image]
+    topics:
+      - /dual_fisheye/image/compressed_stream
+      - /equirectangular/image
+      - /equirectangular/image/h264
+      - /perspective/image
+    # The topic each one is made from, one entry per topic; "" means the one before it in
+    # 'topics'. Delete 'previous' for a straight chain (an empty list [] does not load).
+    previous:
+      - ""
+      - ""
+      - ""
+      - /equirectangular/image
+    report_period_s: 5.0
+    # publish: rmw source_timestamp (falls back to receive time if the RMW gives none)
+    # receive: time this node received the message (use when stages run on different hosts)
+    time_source: publish
+    # Frames kept while waiting for later stages; must cover the largest pipeline delay (900 = 30 s at 30 fps).
+    max_pending_frames: 900
+    qos_depth: 10
+    # One row per frame with the publish time on every topic; empty disables.
+    csv_path: ""

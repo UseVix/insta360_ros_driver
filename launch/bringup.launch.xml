@@ -11,6 +11,7 @@
     <arg name="equirectangular2perspective" default="true" description="Perspective view from equirectangular frames"/>
     <arg name="display_flowstate_orientation" default="false" description="display orientation used by flowstate"/>
     <arg name="imu_filter" default="true" description="Madgwick IMU orientation filter"/>
+    <arg name="topic_chain_latency" default="false" description="Report the delay between consecutive pipeline topics (adds one subscriber to each image topic)"/>
 
     <!-- Config file paths -->
     <arg name="webcam_equirectangular_config" default="$(find-pkg-share insta360_ros_driver)/config/webcam_equirectangular.yaml" description="Path to YAML config for webcam_equirectangular"/>
@@ -22,6 +23,7 @@
     <arg name="dual_fisheye2perspective_config" default="$(find-pkg-share insta360_ros_driver)/config/dual_fisheye2perspective.yaml" description="Path to YAML config for dual_fisheye2perspective"/>
     <arg name="equirectangular2perspective_config" default="$(find-pkg-share insta360_ros_driver)/config/equirectangular2perspective.yaml" description="Path to YAML config for equirectangular2perspective"/>
     <arg name="imu_config" default="$(find-pkg-share insta360_ros_driver)/config/imu_filter.yaml" description="Path to YAML config for IMU filter"/>
+    <arg name="topic_chain_latency_config" default="$(find-pkg-share insta360_ros_driver)/config/topic_chain_latency.yaml" description="Path to YAML config for topic_chain_latency"/>
 
     <!-- Webcam Mode: Captures pre-stitched Equirectangular Images directly from Camera via V4L2/UVC -->
     <node if="$(var webcam_equirectangular)" pkg="insta360_ros_driver" exec="webcam_equirectangular" name="webcam_equirectangular" output="screen">
@@ -72,6 +74,11 @@
     <!-- Decodes compressed video stream via FFmpeg -->
     <node if="$(var ffmpeg_decoder)" pkg="insta360_ros_driver" exec="ffmpeg_decoder" name="ffmpeg_decoder" output="screen">
         <param from="$(var ffmpeg_decoder_config)"/>
+    </node>
+
+    <!-- Reports the delay between consecutive pipeline topics, frames matched by header.stamp -->
+    <node if="$(var topic_chain_latency)" pkg="insta360_ros_driver" exec="topic_chain_latency" name="topic_chain_latency" output="screen">
+        <param from="$(var topic_chain_latency_config)"/>
     </node>
     <group if="$(var display_flowstate_orientation)"> 
     <!-- Static TF: map -> camera_frame (identity) -->

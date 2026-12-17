@@ -169,6 +169,12 @@ else()
     "(install the MediaSDK .deb and copy its headers to include/media_sdk, see README)")
 endif()
 
+# Per-stage delay along a chain of topics, frames matched by header.stamp.
+add_executable(topic_chain_latency src/topic_chain_latency.cpp)
+ament_target_dependencies(topic_chain_latency rclcpp sensor_msgs geometry_msgs)
+target_link_libraries(topic_chain_latency "${cpp_typesupport_target}")
+install(TARGETS topic_chain_latency DESTINATION lib/${PROJECT_NAME})
+
 add_executable(webcam_equirectangular src/webcam_equirectangular.cpp)
 ament_target_dependencies(webcam_equirectangular rclcpp sensor_msgs cv_bridge OpenCV)
 target_link_libraries(webcam_equirectangular ${OpenCV_LIBRARIES})
