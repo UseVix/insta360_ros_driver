@@ -14,3 +14,8 @@ media_sdk_stitcher:
     enable_deflicker: false
     enable_defringe: false
     disable_stabilization: true
+    # Frames handed to MediaSDK that have not come out yet, counted around HandleVideoData.
+    # Summary in the log every backlog_report_period_s seconds (0 disables).
+    backlog_report_period_s: 5.0
+    # One row per frame going in and coming out, with host times; empty disables.
+    backlog_csv_path: ""

@@ -12,7 +12,11 @@
 
 #include "stabilization_patch.hpp"
 
+#include <algorithm>
+#include <chrono>
 #include <cstring>
+#include <fstream>
+#include <map>
 #include <mutex>
 #include <memory>
 #include <string>
@@ -55,6 +59,11 @@ public:
         // "sdk": the SDK's stabilization rotation is applied to the output (FlowState / direction lock).
         // "none": no rotation is applied; the equirectangular image stays fixed to the camera.
         declare_parameter("disable_stabilization", true);
+        // Frames handed to MediaSDK that have not come out yet (see note_fed / note_out).
+        // backlog_csv_path: one row per frame going in and per frame coming out; empty disables.
+        // backlog_report_period_s: summary in the log every so many seconds; 0 disables.
+        declare_parameter("backlog_csv_path", "");
+        declare_parameter("backlog_report_period_s", 5.0);
 
         ins::InitEnv();
         ins::SetModelFileRootDir(MEDIA_SDK_MODEL_DIR);
@@ -68,7 +77,8 @@ public:
         // Use RELIABLE QoS(10) to match publisher and prevent packet drops
         video_sub_ = create_subscription<insta360_ros_driver::msg::CameraCompressedStreamData>(
             get_parameter("input_video_topic").as_string(), rclcpp::QoS(10),
-            std::bind(&MediaSdkStitcherNode::video_callback, this, std::placeholders::_1));
+            [this](insta360_ros_driver::msg::CameraCompressedStreamData::SharedPtr msg,
+                   const rclcpp::MessageInfo& info) { video_callback(msg, info); });
         imu_sub_ = create_subscription<sensor_msgs::msg::Imu>(
             get_parameter("input_imu_topic").as_string(), rclcpp::SensorDataQoS(),
             std::bind(&MediaSdkStitcherNode::imu_callback, this, std::placeholders::_1));
@@ -80,6 +90,7 @@ public:
         metadata_sub_ = create_subscription<insta360_ros_driver::msg::CameraPreviewInfo>(
             get_parameter("camera_preview_info_topic").as_string(), metadata_qos,
             std::bind(&MediaSdkStitcherNode::metadata_callback, this, std::placeholders::_1));
+        setup_backlog();
         RCLCPP_INFO(get_logger(), "Waiting for camera preview metadata");
     }
 
@@ -87,6 +98,10 @@ public:
     {
         if (stitcher_) {
             stitcher_->CancelStitch();
+        }
+        std::lock_guard<std::mutex> lock(backlog_mutex_);
+        if (backlog_csv_.is_open()) {
+            backlog_csv_.flush();
         }
     }
 
@@ -183,19 +198,148 @@ private:
             });
     }
 
-    void video_callback(const insta360_ros_driver::msg::CameraCompressedStreamData::SharedPtr msg)
+    void video_callback(const insta360_ros_driver::msg::CameraCompressedStreamData::SharedPtr msg,
+                        const rclcpp::MessageInfo& info)
     {
         if (!configured_) {
             return;
         }
+        const int64_t stamp_ms = stamp_to_ms(msg->data.header.stamp);
+        // Recorded before the call, so a frame cannot come out before it is counted in.
+        const int64_t fed_ns = wall_ns();
+        const size_t backlog = note_fed(stamp_ms, fed_ns);
         // MediaSDK silently drops packets unless the stream type is one of the camera's
         // own values: 0x20 is a single stream carrying both lenses, which is what the
         // driver publishes (0x21/0x22 are the two halves of a dual-stream camera).
         // TODO check if the units are right. There is inconsistency between comments in headers and what reverse engineering of sdk makes you think.
         stitcher_->HandleVideoData(
-            msg->data.data.data(), msg->data.data.size(), stamp_to_ms(msg->data.header.stamp),
+            msg->data.data.data(), msg->data.data.size(), stamp_ms,
             msg->stream_type, msg->stream_index);
+        note_fed_done(stamp_ms, fed_ns, backlog, info.get_rmw_message_info().source_timestamp,
+                      wall_ns() - fed_ns);
+    }
 
+    // --- MediaSDK backlog -------------------------------------------------------------------
+    // MediaSDK queues packets inside HandleVideoData and stitches them on its own thread; its
+    // API cannot report or limit that queue. So the backlog is counted from outside: a frame
+    // is in the SDK from HandleVideoData until it comes out through the stitch callback.
+    // Output stamps only rise, so when a frame comes out, older frames still waiting were
+    // dropped by the SDK and are no longer counted.
+    //
+    // CSV columns (times in ns on the host system clock, the clock rmw publish times use):
+    //   host_time_ns     in: just before HandleVideoData; out: when the SDK called back
+    //   event            in | out
+    //   stamp_ms         camera timestamp of the frame
+    //   backlog          frames in the SDK after this event (an "in" row counts its own frame)
+    //   publish_time_ns  in: when the driver published the frame (empty if the RMW gives none)
+    //   handle_us        in: how long HandleVideoData took (shows whether it blocks)
+    //   sdk_ms           out: time from HandleVideoData to the callback for this frame
+    //   dropped          out: older frames given up as dropped by the SDK at this output
+
+    static int64_t wall_ns()
+    {
+        return std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+    }
+
+    void setup_backlog()
+    {
+        const auto csv_path = get_parameter("backlog_csv_path").as_string();
+        const double report_s = get_parameter("backlog_report_period_s").as_double();
+        report_backlog_ = report_s > 0.0;
+        if (!csv_path.empty()) {
+            backlog_csv_.open(csv_path);
+            if (backlog_csv_) {
+                backlog_csv_ << "host_time_ns,event,stamp_ms,backlog,publish_time_ns,handle_us,sdk_ms,dropped\n";
+                RCLCPP_INFO(get_logger(), "[backlog] writing MediaSDK backlog per frame to %s", csv_path.c_str());
+            } else {
+                RCLCPP_ERROR(get_logger(), "[backlog] cannot open backlog_csv_path %s; not writing it", csv_path.c_str());
+            }
+        }
+        if (report_backlog_ || backlog_csv_.is_open()) {
+            backlog_timer_ = create_wall_timer(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    std::chrono::duration<double>(report_backlog_ ? report_s : 5.0)),
+                [this]() { report_backlog(); });
+        }
+    }
+
+    size_t note_fed(int64_t stamp_ms, int64_t fed_ns)
+    {
+        std::lock_guard<std::mutex> lock(backlog_mutex_);
+        in_sdk_.emplace(stamp_ms, fed_ns);  // a repeated stamp keeps its first time
+        ++win_.fed;
+        win_.max_backlog = std::max(win_.max_backlog, in_sdk_.size());
+        return in_sdk_.size();
+    }
+
+    void note_fed_done(int64_t stamp_ms, int64_t fed_ns, size_t backlog, int64_t publish_ns, int64_t handle_ns)
+    {
+        std::lock_guard<std::mutex> lock(backlog_mutex_);
+        win_.max_handle_ms = std::max(win_.max_handle_ms, handle_ns * 1e-6);
+        if (publish_ns > 0) {
+            win_.ros_ms_sum += (fed_ns - publish_ns) * 1e-6;
+            ++win_.ros_n;
+        }
+        if (backlog_csv_.is_open()) {
+            backlog_csv_ << fed_ns << ",in," << stamp_ms << "," << backlog << ",";
+            if (publish_ns > 0) {
+                backlog_csv_ << publish_ns;
+            }
+            backlog_csv_ << "," << handle_ns / 1000 << ",,\n";
+        }
+    }
+
+    void note_out(int64_t stamp_ms)
+    {
+        const int64_t out_ns = wall_ns();
+        std::lock_guard<std::mutex> lock(backlog_mutex_);
+        int64_t sdk_ns = -1;
+        size_t dropped = 0;
+        const auto end = in_sdk_.upper_bound(stamp_ms);
+        for (auto it = in_sdk_.begin(); it != end; ++it) {
+            if (it->first == stamp_ms) {
+                sdk_ns = out_ns - it->second;
+            } else {
+                ++dropped;
+            }
+        }
+        in_sdk_.erase(in_sdk_.begin(), end);
+        ++win_.out;
+        win_.dropped += dropped;
+        if (sdk_ns >= 0) {
+            win_.sdk_ms_sum += sdk_ns * 1e-6;
+            win_.sdk_ms_max = std::max(win_.sdk_ms_max, sdk_ns * 1e-6);
+            ++win_.sdk_n;
+        }
+        if (backlog_csv_.is_open()) {
+            backlog_csv_ << out_ns << ",out," << stamp_ms << "," << in_sdk_.size() << ",,,";
+            if (sdk_ns >= 0) {
+                backlog_csv_ << sdk_ns / 1000 / 1000.0;
+            }
+            backlog_csv_ << "," << dropped << "\n";
+        }
+    }
+
+    void report_backlog()
+    {
+        std::lock_guard<std::mutex> lock(backlog_mutex_);
+        if (backlog_csv_.is_open()) {
+            backlog_csv_.flush();
+        }
+        if (report_backlog_) {
+            RCLCPP_INFO(get_logger(),
+                "[backlog] frames in MediaSDK: now %zu, max %zu | time in SDK ms: mean %.1f, max %.1f | "
+                "driver publish -> callback ms: mean %.1f | in %lu, out %lu, dropped by SDK %lu | "
+                "HandleVideoData max %.2f ms",
+                in_sdk_.size(), win_.max_backlog,
+                win_.sdk_n ? win_.sdk_ms_sum / win_.sdk_n : 0.0, win_.sdk_ms_max,
+                win_.ros_n ? win_.ros_ms_sum / win_.ros_n : 0.0,
+                static_cast<unsigned long>(win_.fed), static_cast<unsigned long>(win_.out),
+                static_cast<unsigned long>(win_.dropped), win_.max_handle_ms);
+        }
+        win_ = BacklogWindow{};
+        win_.max_backlog = in_sdk_.size();
     }
 
     void imu_callback(const sensor_msgs::msg::Imu::SharedPtr msg)
@@ -230,6 +374,7 @@ private:
     void publish_frame(uint8_t* data[4], int linesize[4], int width, int height,
                        int format, int64_t timestamp)
     {
+        note_out(timestamp);
         if (!data[0] || width <= 0 || height <= 0) {
             return;
         }
@@ -301,6 +446,18 @@ private:
     rclcpp::Publisher<sensor_msgs::msg::Image>::SharedPtr output_pub_;
     rclcpp::Publisher<geometry_msgs::msg::QuaternionStamped>::SharedPtr orientation_pub_;
     std::mutex publish_mutex_;
+
+    struct BacklogWindow {
+        uint64_t fed = 0, out = 0, dropped = 0, sdk_n = 0, ros_n = 0;
+        size_t max_backlog = 0;
+        double sdk_ms_sum = 0, sdk_ms_max = 0, ros_ms_sum = 0, max_handle_ms = 0;
+    };
+    std::mutex backlog_mutex_;  // the SDK calls back on its own thread
+    std::map<int64_t, int64_t> in_sdk_;  // camera stamp ms -> host time fed, ns
+    BacklogWindow win_;
+    bool report_backlog_ = false;
+    std::ofstream backlog_csv_;
+    rclcpp::TimerBase::SharedPtr backlog_timer_;
 };
 
 int main(int argc, char** argv)
