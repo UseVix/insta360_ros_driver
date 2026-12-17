@@ -14,12 +14,15 @@
 
 #include <algorithm>
 #include <chrono>
+#include <condition_variable>
 #include <cstring>
+#include <deque>
 #include <fstream>
 #include <map>
 #include <mutex>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace arvrender {
@@ -91,11 +94,24 @@ public:
             get_parameter("camera_preview_info_topic").as_string(), metadata_qos,
             std::bind(&MediaSdkStitcherNode::metadata_callback, this, std::placeholders::_1));
         setup_backlog();
+        preallocate_frames(get_parameter("output_width").as_int(), get_parameter("output_height").as_int());
+        publish_thread_ = std::thread([this]() { publish_loop(); });
         RCLCPP_INFO(get_logger(), "Waiting for camera preview metadata");
     }
 
     ~MediaSdkStitcherNode() override
     {
+        // Stop publishing first: a stitch callback waiting for a free image then returns, so
+        // CancelStitch() cannot wait on it.
+        {
+            std::lock_guard<std::mutex> lock(frame_mutex_);
+            stop_publishing_ = true;
+        }
+        frame_queued_cv_.notify_all();
+        frame_freed_cv_.notify_all();
+        if (publish_thread_.joinable()) {
+            publish_thread_.join();
+        }
         if (stitcher_) {
             stitcher_->CancelStitch();
         }
@@ -371,6 +387,39 @@ private:
         stitcher_->HandleExposureData(exposure);
     }
 
+    // --- Stitched image publishing -----------------------------------------------------------
+    // MediaSDK calls publish_frame() on its own thread and waits for it to return, and its
+    // buffer is only valid until then. So the callback makes the one copy that cannot be
+    // avoided, into a preallocated image, and queues it; publish_loop() publishes queued
+    // images in order on its own thread and hands them back. Images are reused, so no frame
+    // allocates, zero-fills or page-faults, and publishing by const reference makes no further
+    // copy in rclcpp (intra-process is off; the middleware still serializes once). Every frame
+    // is published: if all images are queued, the callback waits until one is free.
+
+    static constexpr size_t kFrameImages = 4;
+
+    void preallocate_frames(int64_t width, int64_t height)
+    {
+        std::lock_guard<std::mutex> lock(frame_mutex_);
+        for (size_t i = 0; i < kFrameImages; ++i) {
+            auto img = std::make_unique<sensor_msgs::msg::Image>();
+            img->header.frame_id = "camera_frame";
+            img->encoding = "rgba8";
+            size_image(*img, static_cast<int>(width), static_cast<int>(height));
+            free_frames_.push_back(std::move(img));
+        }
+    }
+
+    // Allocates and touches the pixel buffer; only at startup, or if MediaSDK's output size
+    // differs from output_width x output_height.
+    static void size_image(sensor_msgs::msg::Image& img, int width, int height)
+    {
+        img.width = width;
+        img.height = height;
+        img.step = static_cast<uint32_t>(width) * 4;
+        img.data.resize(static_cast<size_t>(img.step) * height);
+    }
+
     void publish_frame(uint8_t* data[4], int linesize[4], int width, int height,
                        int format, int64_t timestamp)
     {
@@ -378,60 +427,119 @@ private:
         if (!data[0] || width <= 0 || height <= 0) {
             return;
         }
-        std::lock_guard<std::mutex> lock(publish_mutex_);
-        
-        sensor_msgs::msg::Image output;
-        output.header.stamp.sec = static_cast<int32_t>(timestamp / 1000);
-        output.header.stamp.nanosec = static_cast<uint32_t>((timestamp % 1000) * 1000000);
-        output.header.frame_id = "camera_frame";
-        output.height = height;
-        output.width = width;
-        output.encoding = format == 0 ? "rgba8" : "bgra8";
-        output.step = width * 4;
-        output.data.resize(output.step * height);
-        for (int row = 0; row < height; ++row) {
-            std::memcpy(&output.data[row * output.step], data[0] + row * linesize[0], output.step);
+        std::lock_guard<std::mutex> callback_lock(publish_mutex_);
+        std::unique_ptr<sensor_msgs::msg::Image> img;
+        {
+            std::unique_lock<std::mutex> lock(frame_mutex_);
+            frame_freed_cv_.wait(lock, [this]() { return !free_frames_.empty() || stop_publishing_; });
+            if (stop_publishing_) {
+                return;
+            }
+            img = std::move(free_frames_.back());
+            free_frames_.pop_back();
+        }
+        fill_image(*img, data[0], linesize[0], width, height, format, timestamp);
+        {
+            std::lock_guard<std::mutex> lock(frame_mutex_);
+            queued_frames_.push_back(std::move(img));
+        }
+        frame_queued_cv_.notify_one();
+        publish_orientation(timestamp);
+    }
+
+    static void fill_image(sensor_msgs::msg::Image& img, const uint8_t* src, int src_stride,
+                           int width, int height, int format, int64_t timestamp)
+    {
+        img.header.stamp.sec = static_cast<int32_t>(timestamp / 1000);
+        img.header.stamp.nanosec = static_cast<uint32_t>((timestamp % 1000) * 1000000);
+        if (img.width != static_cast<uint32_t>(width) || img.height != static_cast<uint32_t>(height)) {
+            size_image(img, width, height);
+        }
+        const char* encoding = format == 0 ? "rgba8" : "bgra8";
+        if (img.encoding != encoding) {
+            img.encoding = encoding;
+        }
+        if (src_stride == static_cast<int>(img.step)) {
+            std::memcpy(img.data.data(), src, img.data.size());
+        } else {
+            for (int row = 0; row < height; ++row) {
+                std::memcpy(&img.data[row * img.step], src + row * src_stride, img.step);
+            }
         }
         // Copy with horizontal flip: reverse pixel order (4 bytes each) within each row,
-        // keeping channel order inside a pixel intact. linesize[0] may include padding,
-        // so the last valid pixel of a source row is at (width - 1) * 4, not linesize - 4.
+        // keeping channel order inside a pixel intact. src_stride may include padding,
+        // so the last valid pixel of a source row is at (width - 1) * 4, not src_stride - 4.
         /*
         constexpr int pixel_byte_size = 4;
         for (int row = 0; row < height; ++row) {
-            const uint8_t* src_row = data[0] + row * linesize[0];
-            uint8_t* dst_row = &output.data[row * output.step];
+            const uint8_t* src_row = src + row * src_stride;
+            uint8_t* dst_row = &img.data[row * img.step];
             for (int x = 0; x < width; ++x) {
                 std::memcpy(dst_row + x * pixel_byte_size, src_row + (width - 1 - x) * pixel_byte_size, pixel_byte_size);
             }
         }
             */
-        output_pub_->publish(output);
+    }
 
-        // Extract internal FlowState stabilization quaternion if available
-        if (stitcher_) {
-            void* stitcher_raw = stitcher_.get();
-            void* imp = *reinterpret_cast<void**>(stitcher_raw);
-            if (imp) {
-                auto* stabilizer = *reinterpret_cast<arvrender::SequenceStabilizer**>(
-                    reinterpret_cast<char*>(imp) + 0x298);  // MediaSDK 3.2.0 (0x260 in 3.1.1)
-                if (stabilizer) {
-                    try {
-                        auto q = stabilizer->GetStabilizerQuaternion(static_cast<double>(timestamp));
-                        geometry_msgs::msg::QuaternionStamped quat_msg;
-                        quat_msg.header = output.header;
-                        quat_msg.quaternion.x = q.x;
-                        quat_msg.quaternion.y = q.y;
-                        quat_msg.quaternion.z = q.z;
-                        quat_msg.quaternion.w = q.w;
-                        orientation_pub_->publish(quat_msg);
-
-                    } catch (...) {
-                        // Stabilizer might not have enough samples yet
-                    }
+    void publish_loop()
+    {
+        for (;;) {
+            std::unique_ptr<sensor_msgs::msg::Image> img;
+            {
+                std::unique_lock<std::mutex> lock(frame_mutex_);
+                frame_queued_cv_.wait(lock, [this]() { return !queued_frames_.empty() || stop_publishing_; });
+                if (stop_publishing_) {
+                    return;
+                }
+                img = std::move(queued_frames_.front());
+                queued_frames_.pop_front();
+            }
+            try {
+                output_pub_->publish(*img);
+            } catch (const std::exception& error) {
+                if (rclcpp::ok()) {
+                    RCLCPP_ERROR_THROTTLE(get_logger(), *get_clock(), 5000,
+                                          "Publishing the stitched image failed: %s", error.what());
                 }
             }
+            {
+                std::lock_guard<std::mutex> lock(frame_mutex_);
+                free_frames_.push_back(std::move(img));
+            }
+            frame_freed_cv_.notify_one();
         }
+    }
 
+    // Extract internal FlowState stabilization quaternion if available
+    void publish_orientation(int64_t timestamp)
+    {
+        if (!stitcher_) {
+            return;
+        }
+        void* stitcher_raw = stitcher_.get();
+        void* imp = *reinterpret_cast<void**>(stitcher_raw);
+        if (!imp) {
+            return;
+        }
+        auto* stabilizer = *reinterpret_cast<arvrender::SequenceStabilizer**>(
+            reinterpret_cast<char*>(imp) + 0x298);  // MediaSDK 3.2.0 (0x260 in 3.1.1)
+        if (!stabilizer) {
+            return;
+        }
+        try {
+            auto q = stabilizer->GetStabilizerQuaternion(static_cast<double>(timestamp));
+            geometry_msgs::msg::QuaternionStamped quat_msg;
+            quat_msg.header.stamp.sec = static_cast<int32_t>(timestamp / 1000);
+            quat_msg.header.stamp.nanosec = static_cast<uint32_t>((timestamp % 1000) * 1000000);
+            quat_msg.header.frame_id = "camera_frame";
+            quat_msg.quaternion.x = q.x;
+            quat_msg.quaternion.y = q.y;
+            quat_msg.quaternion.z = q.z;
+            quat_msg.quaternion.w = q.w;
+            orientation_pub_->publish(quat_msg);
+        } catch (...) {
+            // Stabilizer might not have enough samples yet
+        }
     }
 
     std::shared_ptr<ins::RealTimeStitcher> stitcher_;
@@ -445,7 +553,15 @@ private:
     rclcpp::Subscription<insta360_ros_driver::msg::CameraPreviewInfo>::SharedPtr metadata_sub_;
     rclcpp::Publisher<sensor_msgs::msg::Image>::SharedPtr output_pub_;
     rclcpp::Publisher<geometry_msgs::msg::QuaternionStamped>::SharedPtr orientation_pub_;
-    std::mutex publish_mutex_;
+    std::mutex publish_mutex_;  // keeps frames in order if MediaSDK calls back from two threads
+
+    // Images move between these lists by pointer; their pixels are never copied again.
+    std::vector<std::unique_ptr<sensor_msgs::msg::Image>> free_frames_;  // ready to be filled
+    std::deque<std::unique_ptr<sensor_msgs::msg::Image>> queued_frames_;  // waiting to be published
+    std::mutex frame_mutex_;
+    std::condition_variable frame_queued_cv_, frame_freed_cv_;
+    bool stop_publishing_ = false;
+    std::thread publish_thread_;
 
     struct BacklogWindow {
         uint64_t fed = 0, out = 0, dropped = 0, sdk_n = 0, ros_n = 0;
