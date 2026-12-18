@@ -10,10 +10,12 @@
 
 #include <geometry_msgs/msg/quaternion_stamped.hpp>
 
+#include "decoder_delay_patch.hpp"
 #include "h264_header_patch.hpp"
 #include "stabilization_patch.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstring>
@@ -155,6 +157,14 @@ private:
                     "H.264 header patch not installed (%s). MediaSDK will decode on the CPU.", error.c_str());
             }
         }
+        std::string delay_error;
+        if (insta360_ros_driver::install_decoder_delay_patch(delay_error)) {
+            RCLCPP_INFO(get_logger(), "Decoder delay patch installed: the GPU decoder holds back at most 2 frames instead of 4");
+        } else {
+            RCLCPP_ERROR(get_logger(),
+                "Decoder delay patch not installed (%s). The GPU decoder may hold back up to 4 frames.", delay_error.c_str());
+        }
+        h265_ = camera_info.decode_type == ins::VideoDecodeType::kH265;
         camera_info.SetCalibration(
             preview.camera_offset,
             preview.crop_src_width, preview.crop_src_height,
@@ -224,10 +234,81 @@ private:
             });
     }
 
+    // --- Startup ----------------------------------------------------------------------------
+    // MediaSDK lets only one decoded frame through per packet, so every packet that is fed while no
+    // decoded frame is ready stays as delay for the whole run. At startup that would happen twice:
+    //  - The decoder opens only when the first keyframe arrives, because it needs the stream's
+    //    header from it. So the first keyframe is fed alone, and the video follows from the next one.
+    //  - When the first decoded frames come through, the renderer starts and blocks one
+    //    HandleVideoData call. The packets that queue up meanwhile would then be fed faster than
+    //    they can be decoded, so they are skipped, again up to the next keyframe.
+    // Keyframes come about once a second. Returns whether to feed this packet.
+    bool startup_lets_through(const uint8_t* data, size_t size)
+    {
+        const auto now = std::chrono::steady_clock::now();
+        switch (startup_) {
+        case Startup::kFirstKeyframe:
+            if (!is_keyframe_packet(data, size)) {
+                return false;
+            }
+            startup_ = Startup::kDecoderOpening;
+            first_keyframe_time_ = now;
+            RCLCPP_INFO(get_logger(),
+                "Startup: first keyframe given to MediaSDK to open its decoder; skipping video until the next keyframe");
+            return true;
+        case Startup::kDecoderOpening:
+            if (!is_keyframe_packet(data, size) || now - first_keyframe_time_ < kMinDecoderOpenTime) {
+                return false;
+            }
+            startup_ = Startup::kRendererStarting;
+            return true;
+        case Startup::kRendererStarting:
+            if (!picture_out_) {
+                return true;
+            }
+            break;  // the renderer started without blocking a call
+        case Startup::kRendererStarted:
+            if (!is_keyframe_packet(data, size)) {
+                return false;
+            }
+            break;
+        case Startup::kDone:
+            return true;
+        }
+        startup_ = Startup::kDone;
+        RCLCPP_INFO(get_logger(), "Startup: done, feeding all video from now on, %.1f s after the first keyframe",
+                    std::chrono::duration<double>(now - first_keyframe_time_).count());
+        return true;
+    }
+
+    void startup_note_call(int64_t call_ns)
+    {
+        if (startup_ == Startup::kRendererStarting && call_ns > kBlockedCallNs) {
+            startup_ = Startup::kRendererStarted;
+            RCLCPP_INFO(get_logger(),
+                "Startup: MediaSDK's renderer started and blocked a call for %.0f ms; skipping video until the next keyframe",
+                call_ns * 1e-6);
+        }
+    }
+
+    // The camera's keyframe packets start with the stream's header: the SPS for H.264, the VPS for
+    // H.265. MediaSDK makes the same check before it opens its decoder.
+    bool is_keyframe_packet(const uint8_t* data, size_t size) const
+    {
+        if (size < 5 || data[0] != 0 || data[1] != 0) {
+            return false;
+        }
+        const size_t nal = data[2] == 1 ? 3 : (data[2] == 0 && data[3] == 1) ? 4 : 0;  // after the start code
+        if (nal == 0) {
+            return false;
+        }
+        return h265_ ? ((data[nal] >> 1) & 0x3f) == 32 : (data[nal] & 0x1f) == 7;
+    }
+
     void video_callback(const insta360_ros_driver::msg::CameraCompressedStreamData::SharedPtr msg,
                         const rclcpp::MessageInfo& info)
     {
-        if (!configured_) {
+        if (!configured_ || !startup_lets_through(msg->data.data.data(), msg->data.data.size())) {
             return;
         }
         const int64_t stamp_ms = stamp_to_ms(msg->data.header.stamp);
@@ -241,8 +322,9 @@ private:
         stitcher_->HandleVideoData(
             msg->data.data.data(), msg->data.data.size(), stamp_ms,
             msg->stream_type, msg->stream_index);
-        note_fed_done(stamp_ms, fed_ns, backlog, info.get_rmw_message_info().source_timestamp,
-                      wall_ns() - fed_ns);
+        const int64_t call_ns = wall_ns() - fed_ns;
+        note_fed_done(stamp_ms, fed_ns, backlog, info.get_rmw_message_info().source_timestamp, call_ns);
+        startup_note_call(call_ns);
     }
 
     // --- MediaSDK backlog -------------------------------------------------------------------
@@ -437,6 +519,7 @@ private:
         if (!data[0] || width <= 0 || height <= 0) {
             return;
         }
+        picture_out_ = true;
         std::lock_guard<std::mutex> callback_lock(publish_mutex_);
         std::unique_ptr<sensor_msgs::msg::Image> img;
         {
@@ -554,6 +637,15 @@ private:
 
     std::shared_ptr<ins::RealTimeStitcher> stitcher_;
     bool configured_ = false;
+    bool h265_ = false;
+    enum class Startup { kFirstKeyframe, kDecoderOpening, kRendererStarting, kRendererStarted, kDone };
+    Startup startup_ = Startup::kFirstKeyframe;
+    std::chrono::steady_clock::time_point first_keyframe_time_;
+    std::atomic<bool> picture_out_{false};  // set on MediaSDK's thread when the first picture comes out
+    // Shortest time given to the decoder to open; on the target machine it takes up to about 0.2 s.
+    static constexpr std::chrono::milliseconds kMinDecoderOpenTime{500};
+    // Calls normally take well under 5 ms; on the target machine the renderer's start blocks one for over 100 ms.
+    static constexpr int64_t kBlockedCallNs = 50'000'000;
     bool stabilization_disabled_ = false;
     bool patch_checked_ = false;
     int frames_published_ = 0;

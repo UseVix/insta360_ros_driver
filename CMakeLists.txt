@@ -158,7 +158,7 @@ if(MEDIA_SDK_INCLUDE_DIR AND MEDIA_SDK_LIBRARY)
   target_include_directories(media_sdk_stitcher PRIVATE ${MEDIA_SDK_INCLUDE_DIR})
   target_compile_definitions(media_sdk_stitcher PRIVATE
     MEDIA_SDK_MODEL_DIR="${MEDIA_SDK_LIB_DIR}/../bin/models/")
-  # CMAKE_DL_LIBS: dlsym/dladdr1 in src/stabilization_patch.hpp and src/h264_header_patch.hpp
+  # CMAKE_DL_LIBS: dlsym/dladdr1 in src/*_patch.hpp
   target_link_libraries(media_sdk_stitcher
     ${MEDIA_SDK_LIBRARY} pthread ${CMAKE_DL_LIBS} "${cpp_typesupport_target}")
   # libMediaSDK.so resolves its bundled dependencies through its own $ORIGIN RPATH.
