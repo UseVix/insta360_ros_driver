@@ -10,6 +10,7 @@
 
 #include <geometry_msgs/msg/quaternion_stamped.hpp>
 
+#include "h264_header_patch.hpp"
 #include "stabilization_patch.hpp"
 
 #include <algorithm>
@@ -145,6 +146,15 @@ private:
         const auto decode_type = preview.decode_type;
         camera_info.decode_type = decode_type == "h265"
             ? ins::VideoDecodeType::kH265 : ins::VideoDecodeType::kH264;
+        if (camera_info.decode_type == ins::VideoDecodeType::kH264) {
+            std::string error;
+            if (insta360_ros_driver::install_h264_header_patch(error)) {
+                RCLCPP_INFO(get_logger(), "H.264 header patch installed, so MediaSDK can open the hardware decoder");
+            } else {
+                RCLCPP_ERROR(get_logger(),
+                    "H.264 header patch not installed (%s). MediaSDK will decode on the CPU.", error.c_str());
+            }
+        }
         camera_info.SetCalibration(
             preview.camera_offset,
             preview.crop_src_width, preview.crop_src_height,
