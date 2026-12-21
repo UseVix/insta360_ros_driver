@@ -2,6 +2,7 @@
 #include <ins_stitcher.h>
 
 #include <rclcpp/rclcpp.hpp>
+#include <rcl_interfaces/msg/parameter_descriptor.hpp>
 #include <sensor_msgs/msg/image.hpp>
 #include <sensor_msgs/msg/imu.hpp>
 #include "insta360_ros_driver/msg/camera_preview_info.hpp"
@@ -10,6 +11,7 @@
 
 #include <geometry_msgs/msg/quaternion_stamped.hpp>
 
+#include "decoded_frame_list.hpp"
 #include "decoder_delay_patch.hpp"
 #include "h264_header_patch.hpp"
 #include "stabilization_patch.hpp"
@@ -70,6 +72,14 @@ public:
         // backlog_report_period_s: summary in the log every so many seconds; 0 disables.
         declare_parameter("backlog_csv_path", "");
         declare_parameter("backlog_report_period_s", 5.0);
+        // Read once: max_waiting_frames here, gpu_decoder_max_held_frames when MediaSDK is configured.
+        declare_parameter("max_waiting_frames", 2, read_only_int(
+            "Most decoded frames that may stay waiting inside MediaSDK after it has taken the frame for "
+            "the current packet; the oldest beyond that are thrown out", 0, 100));
+        declare_parameter("gpu_decoder_max_held_frames", 2, read_only_int(
+            "Most decoded frames MediaSDK's GPU decoder may hold back before handing one out "
+            "(MediaSDK's own value is 4)", 0, insta360_ros_driver::kSdkMaxHeldFrames));
+        max_waiting_ = static_cast<size_t>(get_parameter("max_waiting_frames").as_int());
 
         ins::InitEnv();
         ins::SetModelFileRootDir(MEDIA_SDK_MODEL_DIR);
@@ -125,6 +135,21 @@ public:
     }
 
 private:
+    // An integer parameter that cannot change after startup, with a description and a range ROS checks.
+    static rcl_interfaces::msg::ParameterDescriptor read_only_int(const std::string& description,
+                                                                 int64_t min, int64_t max)
+    {
+        rcl_interfaces::msg::ParameterDescriptor descriptor;
+        descriptor.description = description;
+        descriptor.read_only = true;
+        rcl_interfaces::msg::IntegerRange range;
+        range.from_value = min;
+        range.to_value = max;
+        range.step = 1;
+        descriptor.integer_range.push_back(range);
+        return descriptor;
+    }
+
     static int64_t stamp_to_ms(const builtin_interfaces::msg::Time& stamp)
     {
         return static_cast<int64_t>(stamp.sec) * 1000LL + stamp.nanosec / 1000000;
@@ -157,12 +182,19 @@ private:
                     "H.264 header patch not installed (%s). MediaSDK will decode on the CPU.", error.c_str());
             }
         }
+        const auto max_held = static_cast<int>(get_parameter("gpu_decoder_max_held_frames").as_int());
         std::string delay_error;
-        if (insta360_ros_driver::install_decoder_delay_patch(delay_error)) {
-            RCLCPP_INFO(get_logger(), "Decoder delay patch installed: the GPU decoder holds back at most 2 frames instead of 4");
+        if (insta360_ros_driver::install_decoder_delay_patch(max_held, delay_error)) {
+            RCLCPP_INFO(get_logger(), "GPU decoder holds back at most %d decoded frames (MediaSDK's own limit is %d)",
+                        max_held, insta360_ros_driver::kSdkMaxHeldFrames);
         } else {
+            RCLCPP_ERROR(get_logger(), "GPU decoder limit not set (%s). It may hold back up to %d frames.",
+                         delay_error.c_str(), insta360_ros_driver::kSdkMaxHeldFrames);
+        }
+        std::string limit_error;
+        if (!decoded_frames_.attach(stitcher_.get(), limit_error)) {
             RCLCPP_ERROR(get_logger(),
-                "Decoder delay patch not installed (%s). The GPU decoder may hold back up to 4 frames.", delay_error.c_str());
+                "Delay limit not active (%s). The stitching delay can grow if the decoder is held up.", limit_error.c_str());
         }
         h265_ = camera_info.decode_type == ins::VideoDecodeType::kH265;
         camera_info.SetCalibration(
@@ -239,10 +271,11 @@ private:
     // decoded frame is ready stays as delay for the whole run. At startup that would happen twice:
     //  - The decoder opens only when the first keyframe arrives, because it needs the stream's
     //    header from it. So the first keyframe is fed alone, and the video follows from the next one.
+    //    If the decoder takes longer to open than that, limit_delay() clears what piled up.
     //  - When the first decoded frames come through, the renderer starts and blocks one
     //    HandleVideoData call. The packets that queue up meanwhile would then be fed faster than
     //    they can be decoded, so they are skipped, again up to the next keyframe.
-    // Keyframes come about once a second. Returns whether to feed this packet.
+    // Returns whether to feed this packet.
     bool startup_lets_through(const uint8_t* data, size_t size)
     {
         const auto now = std::chrono::steady_clock::now();
@@ -257,7 +290,7 @@ private:
                 "Startup: first keyframe given to MediaSDK to open its decoder; skipping video until the next keyframe");
             return true;
         case Startup::kDecoderOpening:
-            if (!is_keyframe_packet(data, size) || now - first_keyframe_time_ < kMinDecoderOpenTime) {
+            if (!is_keyframe_packet(data, size)) {
                 return false;
             }
             startup_ = Startup::kRendererStarting;
@@ -305,6 +338,36 @@ private:
         return h265_ ? ((data[nal] >> 1) & 0x3f) == 32 : (data[nal] & 0x1f) == 7;
     }
 
+    // --- Delay limit ------------------------------------------------------------------------
+    // MediaSDK lets one decoded frame through per packet. If none is ready when a packet arrives,
+    // because the decoder is held up, the SDK falls one packet further behind for good. So right after
+    // each packet is fed, once MediaSDK has taken that packet's frame out of the list, the decoded
+    // frames still waiting beyond max_waiting_frames are thrown out, oldest first, instead of shown.
+    // That also clears what piles up while the decoder opens.
+    // Only decoded pictures are thrown out, never packets. The decoder keeps its own reference to
+    // every frame that later ones are built on, so keyframes, reference frames and throwaway frames
+    // can all be removed here without breaking the frames after them. The frames the decoder holds
+    // back (gpu_decoder_max_held_frames) are not in this list.
+    // At least 1 is needed because the camera sends its packets in pairs, about 1 ms apart: after the
+    // first packet of a pair has taken its frame, one must still be waiting for the second. The default
+    // of 2 keeps one more in reserve for uneven decoding, at one frame time (33 ms) more delay. If
+    // MediaSDK decodes on the CPU, a keyframe can take longer than two frame times to decode, and then
+    // frames around it are lost.
+    void limit_delay()
+    {
+        if (!decoded_frames_.attached()) {
+            return;
+        }
+        const size_t waiting = decoded_frames_.waiting();
+        if (waiting > max_waiting_) {
+            decoded_frames_.remove_oldest(waiting - max_waiting_);
+            thrown_out_ += waiting - max_waiting_;
+            RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 1000,
+                "Delay limit: more than %zu decoded frames were waiting, threw out the oldest (%zu so far)",
+                max_waiting_, thrown_out_);
+        }
+    }
+
     void video_callback(const insta360_ros_driver::msg::CameraCompressedStreamData::SharedPtr msg,
                         const rclcpp::MessageInfo& info)
     {
@@ -323,6 +386,7 @@ private:
             msg->data.data.data(), msg->data.data.size(), stamp_ms,
             msg->stream_type, msg->stream_index);
         const int64_t call_ns = wall_ns() - fed_ns;
+        limit_delay();  // MediaSDK has taken this packet's frame out of the list by now
         note_fed_done(stamp_ms, fed_ns, backlog, info.get_rmw_message_info().source_timestamp, call_ns);
         startup_note_call(call_ns);
     }
@@ -642,10 +706,11 @@ private:
     Startup startup_ = Startup::kFirstKeyframe;
     std::chrono::steady_clock::time_point first_keyframe_time_;
     std::atomic<bool> picture_out_{false};  // set on MediaSDK's thread when the first picture comes out
-    // Shortest time given to the decoder to open; on the target machine it takes up to about 0.2 s.
-    static constexpr std::chrono::milliseconds kMinDecoderOpenTime{500};
     // Calls normally take well under 5 ms; on the target machine the renderer's start blocks one for over 100 ms.
     static constexpr int64_t kBlockedCallNs = 50'000'000;
+    insta360_ros_driver::DecodedFrameList decoded_frames_;
+    size_t max_waiting_ = 0;  // max_waiting_frames
+    size_t thrown_out_ = 0;
     bool stabilization_disabled_ = false;
     bool patch_checked_ = false;
     int frames_published_ = 0;

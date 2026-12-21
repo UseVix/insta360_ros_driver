@@ -19,3 +19,12 @@ media_sdk_stitcher:
     backlog_report_period_s: 5.0
     # One row per frame going in and coming out, with host times; empty disables.
     backlog_csv_path: ""
+    # Most decoded frames that may stay waiting inside MediaSDK after it has taken the frame for the
+    # current packet (0 to 100). The oldest beyond that are thrown out right after each packet is fed,
+    # so a held-up decoder adds no lasting delay. At least 1, because the camera sends its packets in
+    # pairs; 2 keeps one more in reserve, at 33 ms more delay. Read once at startup.
+    max_waiting_frames: 2
+    # Most decoded frames MediaSDK's GPU decoder may hold back before handing one out (0 to 4;
+    # MediaSDK's own value is 4). Each one is a frame time of delay; the camera's stream says at most
+    # 2 may need reordering. Only for GPU decoding with MediaSDK 3.2.0. Read once at startup.
+    gpu_decoder_max_held_frames: 2
