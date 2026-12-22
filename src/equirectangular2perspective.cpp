@@ -18,6 +18,7 @@ Equirectangular2PerspectiveNode::Equirectangular2PerspectiveNode()
     declare_parameter("input_topic", "/equirectangular/image");
     declare_parameter("camera_orientation_topic", "/camera_orientation/quaternion");
     declare_parameter("output_topic", "/perspective/image");
+    declare_parameter("camera_mount_orientation", std::vector<double>{-1.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 1.0});
     
     // Load parameters
     loadParameters();
@@ -70,6 +71,8 @@ void Equirectangular2PerspectiveNode::loadParameters()
         out_height_ = get_parameter("out_height").as_int();
         horizontal_fov_ = get_parameter("horizontal_fov").as_double();
         vertical_fov_ = get_parameter("vertical_fov").as_double();
+        camera_mount_orientation_matrix_ = cv::Matx33d(
+            get_parameter("camera_mount_orientation").as_double_array().data());
 
         RCLCPP_INFO(get_logger(), "Loaded parameters from ROS parameter server");
         RCLCPP_INFO(get_logger(), "  Output size: %dx%d", out_width_, out_height_);
@@ -122,12 +125,13 @@ void Equirectangular2PerspectiveNode::initMapping(int img_height, int img_width)
     // Vectorized coordinate generation - directly to strided views
     // eigen_X_coordinate = (x_grid_view / (float)out_width_) * 2.0 * tan_horizontal - tan_horizontal;
     // flip horizontally
-    eigen_X_coordinate = -1 * ((x_grid_view / (float)out_width_) * 2.0 * tan_horizontal - tan_horizontal);
+    eigen_X_coordinate = 1 * ((x_grid_view / (float)out_width_) * 2.0 * tan_horizontal - tan_horizontal);
     eigen_Y_coordinate = (y_grid_view / (float)out_height_) * 2.0 * tan_vertical - tan_vertical;
     eigen_Z_coordinate.setConstant(1.0);
     
-    
+    // Steer the view in the upright frame first, then rotate into the camera frame.
     cv::transform(opencv_coordinates, opencv_coordinates, camera_orientation_matrix_);
+    cv::transform(opencv_coordinates, opencv_coordinates, camera_mount_orientation_matrix_);
     
     
     full_map_x_ = cv::Mat::zeros(out_height_, out_width_, CV_32F);
@@ -205,6 +209,11 @@ rcl_interfaces::msg::SetParametersResult Equirectangular2PerspectiveNode::parame
             horizontal_fov_ = param.as_double();
         } else if (param.get_name() == "vertical_fov") {
             vertical_fov_ = param.as_double();
+        } else if (param.get_name() == "camera_mount_orientation") {
+            auto mount = param.as_double_array();
+            if (mount.size() == 9) {
+                camera_mount_orientation_matrix_ = cv::Matx33d(mount.data());
+            }
         }
     }
     

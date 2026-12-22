@@ -10,3 +10,9 @@ dual_fisheye2equirectangular_node:
     gpu: true
     out_width: 1920
     out_height: 960
+    # Row-major 3x3 rotation from the upright (robot/output) frame to the camera frame.
+    # Default: camera mounted upside down (180 deg about the optical Z axis).
+    # Use [1.0, 0.0, 0.0,  0.0, 1.0, 0.0,  0.0, 0.0, 1.0] for an upright camera.
+    camera_mount_orientation: [-1.0, 0.0, 0.0,
+                               0.0, -1.0, 0.0,
+                               0.0, 0.0, 1.0]

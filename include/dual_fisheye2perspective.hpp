@@ -67,6 +67,7 @@ private:
     cv::Mat full_map_y_;
     cv::Mat opencv_coordinates;
     cv::Matx33f camera_orientation_matrix_ = cv::Matx33f::eye();
+    cv::Matx33f camera_mount_orientation_matrix_ = cv::Matx33f::eye();
     // Images
     cv::Mat perspective_img;
     // init mapping matrices

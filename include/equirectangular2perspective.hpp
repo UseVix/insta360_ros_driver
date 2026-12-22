@@ -48,6 +48,7 @@ private:
     cv::Mat full_map_y_;
     cv::Mat opencv_coordinates;
     cv::Matx33f camera_orientation_matrix_ = cv::Matx33f::eye();
+    cv::Matx33f camera_mount_orientation_matrix_ = cv::Matx33f::eye();
     cv::Mat perspective_img;
     cv::Mat x_grid, y_grid, x_range, y_range;
     Eigen::Array<float, Eigen::Dynamic, Eigen::Dynamic> longitude, latitude;

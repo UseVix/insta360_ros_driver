@@ -20,6 +20,7 @@ DualFisheye2EquirectangularNode::DualFisheye2EquirectangularNode()
     declare_parameter("out_height", 960);
     declare_parameter("input_topic", "/dual_fisheye/image");
     declare_parameter("output_topic", "/equirectangular/image");
+    declare_parameter("camera_mount_orientation", std::vector<double>{-1.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 1.0});
     
     // Load parameters
     loadParameters();
@@ -68,6 +69,9 @@ void DualFisheye2EquirectangularNode::loadParameters()
         ty_ = translation[1];
         tz_ = translation[2];
         
+        camera_mount_orientation_matrix_ = cv::Matx33d(
+            get_parameter("camera_mount_orientation").as_double_array().data());
+
         auto rotation_deg = get_parameter("rotation_deg").as_double_array();
         roll_ = rotation_deg[0] * M_PI / 180.0;
         pitch_ = rotation_deg[1] * M_PI / 180.0;
@@ -191,6 +195,16 @@ void DualFisheye2EquirectangularNode::initMapping(int img_height, int img_width)
     X = cos_lat.mul(sin_lon);
     Y = sin_lat;
     Z = cos_lat.mul(cos_lon);
+
+    // Rotate the output-frame rays into the camera frame (camera mount orientation)
+    cv::Mat xyz;
+    cv::merge(std::vector<cv::Mat>{X, Y, Z}, xyz);
+    cv::transform(xyz, xyz, camera_mount_orientation_matrix_);
+    std::vector<cv::Mat> xyz_channels;
+    cv::split(xyz, xyz_channels);
+    X = xyz_channels[0];
+    Y = xyz_channels[1];
+    Z = xyz_channels[2];
     
     // Create mask
     front_mask_ = Z >= 0;
@@ -328,7 +342,6 @@ rcl_interfaces::msg::SetParametersResult DualFisheye2EquirectangularNode::parame
     const std::vector<rclcpp::Parameter> &parameters)
 {
     bool update_needed = false;
-    
 for (const auto &param : parameters)
     {
 
@@ -373,6 +386,12 @@ for (const auto &param : parameters)
                 pitch_ = rotation_deg[1] * M_PI / 180.0;
                 yaw_ = rotation_deg[2] * M_PI / 180.0;
                 update_needed = true;
+            }
+        }
+        else if (param.get_name() == "camera_mount_orientation") {
+            auto mount = param.as_double_array();
+            if (mount.size() == 9) {
+                camera_mount_orientation_matrix_ = cv::Matx33d(mount.data());
             }
         }
     }

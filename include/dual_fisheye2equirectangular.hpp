@@ -45,6 +45,7 @@ private:
     double cx_, cy_;
     cv::Matx33d back_to_front_rotation_;
     cv::Vec3d back_to_front_translation_;
+    cv::Matx33f camera_mount_orientation_matrix_ = cv::Matx33f::eye();
     
     // Mapping matrices
     cv::Mat full_map_x_;
