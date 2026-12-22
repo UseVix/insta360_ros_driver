@@ -20,7 +20,7 @@ DualFisheye2EquirectangularNode::DualFisheye2EquirectangularNode()
     declare_parameter("out_height", 960);
     declare_parameter("input_topic", "/dual_fisheye/image");
     declare_parameter("output_topic", "/equirectangular/image");
-    declare_parameter("camera_mount_orientation", std::vector<double>{-1.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 1.0});
+    declare_parameter("camera_mount_orientation", std::vector<double>{1.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, -1.0});
     
     // Load parameters
     loadParameters();

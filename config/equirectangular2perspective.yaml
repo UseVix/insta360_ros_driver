@@ -8,8 +8,8 @@ equirectangular2perspective_node:
     horizontal_fov: 120.0
     vertical_fov: 81.7867893
     # Row-major 3x3 rotation from the upright (robot/output) frame to the camera frame.
-    # Default: camera mounted upside down (180 deg about the optical Z axis).
+    # Default: camera mounted upside down (180 deg about the X axis).
     # Use [1.0, 0.0, 0.0,  0.0, 1.0, 0.0,  0.0, 0.0, 1.0] for an upright camera.
-    camera_mount_orientation: [-1.0, 0.0, 0.0,
+    camera_mount_orientation: [1.0, 0.0, 0.0,
                                0.0, -1.0, 0.0,
-                               0.0, 0.0, 1.0]
+                               0.0, 0.0, -1.0]

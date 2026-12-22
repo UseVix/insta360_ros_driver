@@ -18,7 +18,7 @@ Equirectangular2PerspectiveNode::Equirectangular2PerspectiveNode()
     declare_parameter("input_topic", "/equirectangular/image");
     declare_parameter("camera_orientation_topic", "/camera_orientation/quaternion");
     declare_parameter("output_topic", "/perspective/image");
-    declare_parameter("camera_mount_orientation", std::vector<double>{-1.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 1.0});
+    declare_parameter("camera_mount_orientation", std::vector<double>{1.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, -1.0});
     
     // Load parameters
     loadParameters();
@@ -130,8 +130,9 @@ void Equirectangular2PerspectiveNode::initMapping(int img_height, int img_width)
     eigen_Z_coordinate.setConstant(1.0);
     
     // Steer the view in the upright frame first, then rotate into the camera frame.
-    cv::transform(opencv_coordinates, opencv_coordinates, camera_orientation_matrix_);
     cv::transform(opencv_coordinates, opencv_coordinates, camera_mount_orientation_matrix_);
+    cv::transform(opencv_coordinates, opencv_coordinates, camera_orientation_matrix_);
+    
     
     
     full_map_x_ = cv::Mat::zeros(out_height_, out_width_, CV_32F);

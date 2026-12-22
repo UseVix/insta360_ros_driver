@@ -437,7 +437,7 @@ Stitches uncompressed dual-fisheye images into 360° equirectangular panoramas u
 | `gpu` | `bool` | `true` | (dynamically reconfigurable) Enables GPU-accelerated remap (falls back to CPU if OpenCV CUDA is unavailable) |
 | `out_width` | `int` | `1920` | (dynamically reconfigurable) Width of output equirectangular image in pixels |
 | `out_height` | `int` | `960` | (dynamically reconfigurable) Height of output equirectangular image in pixels |
-| `camera_mount_orientation` | `double[9]` | `[-1,0,0, 0,-1,0, 0,0,1]` | (dynamically reconfigurable) Row-major 3x3 rotation matrix that turns rays from the upright (robot) frame into the camera frame. The default is a camera mounted upside down (rotated 180° about its optical Z axis); use the identity `[1,0,0, 0,1,0, 0,0,1]` for an upright camera. Values that do not have 9 elements are ignored |
+| `camera_mount_orientation` | `double[9]` | `[1,0,0, 0,-1,0, 0,0,-1]` | (dynamically reconfigurable) Row-major 3x3 rotation matrix that turns rays from the upright (robot) frame into the camera frame. The default is a camera mounted upside down (rotated 180° about its X axis); use the identity `[1,0,0, 0,1,0, 0,0,1]` for an upright camera. Values that do not have 9 elements are ignored |
 
 #### CLI Usage
 ```bash
@@ -476,7 +476,7 @@ Generates a virtual rectilinear perspective camera viewport directly from uncomp
 | `out_height` | `int` | `960` | (dynamically reconfigurable) Height of output perspective image in pixels |
 | `horizontal_fov` | `double` | `120.0` | (dynamically reconfigurable) Horizontal field of view in degrees |
 | `vertical_fov` | `double` | `81.7867893` | (dynamically reconfigurable) Vertical field of view in degrees |
-| `camera_mount_orientation` | `double[9]` | `[-1,0,0, 0,-1,0, 0,0,1]` | (dynamically reconfigurable) Row-major 3x3 rotation matrix that turns rays from the upright (robot) frame into the camera frame. The default is a camera mounted upside down (rotated 180° about its optical Z axis); use the identity `[1,0,0, 0,1,0, 0,0,1]` for an upright camera. It is applied after the `camera_orientation_topic` rotation, so the quaternion steers the view in the upright frame. Values that do not have 9 elements are ignored |
+| `camera_mount_orientation` | `double[9]` | `[1,0,0, 0,-1,0, 0,0,-1]` | (dynamically reconfigurable) Row-major 3x3 rotation matrix that turns rays from the upright (robot) frame into the camera frame. The default is a camera mounted upside down (rotated 180° about its X axis); use the identity `[1,0,0, 0,1,0, 0,0,1]` for an upright camera. It is applied after the `camera_orientation_topic` rotation, so the quaternion steers the view in the upright frame. Values that do not have 9 elements are ignored |
 
 #### CLI Usage
 ```bash
@@ -507,7 +507,7 @@ Extracts a rectilinear perspective virtual camera view from a stitched 360° equ
 | `out_height` | `int` | `960` | (dynamically reconfigurable) Height of output perspective image in pixels |
 | `horizontal_fov` | `double` | `120.0` | (dynamically reconfigurable) Horizontal field of view in degrees |
 | `vertical_fov` | `double` | `81.7867893` | (dynamically reconfigurable) Vertical field of view in degrees |
-| `camera_mount_orientation` | `double[9]` | `[-1,0,0, 0,-1,0, 0,0,1]` | (dynamically reconfigurable) Row-major 3x3 rotation matrix that turns rays from the upright (robot) frame into the camera frame. The default is a camera mounted upside down (rotated 180° about its optical Z axis); use the identity `[1,0,0, 0,1,0, 0,0,1]` for an upright camera. It is applied after the `camera_orientation_topic` rotation, so the quaternion steers the view in the upright frame. Values that do not have 9 elements are ignored |
+| `camera_mount_orientation` | `double[9]` | `[1,0,0, 0,-1,0, 0,0,-1]` | (dynamically reconfigurable) Row-major 3x3 rotation matrix that turns rays from the upright (robot) frame into the camera frame. The default is a camera mounted upside down (rotated 180° about its X axis); use the identity `[1,0,0, 0,1,0, 0,0,1]` for an upright camera. It is applied after the `camera_orientation_topic` rotation, so the quaternion steers the view in the upright frame. Values that do not have 9 elements are ignored |
 
 #### CLI Usage
 ```bash
